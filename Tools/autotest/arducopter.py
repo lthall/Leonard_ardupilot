@@ -2457,6 +2457,34 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
 
         self.zero_throttle()
 
+    def FenceBreachEKFFailsafeLand(self):
+        '''EKF failsafe must change to LAND while in fence RTL with FENCE_OPTIONS bit 0 set'''
+        self.set_parameters({
+            "FENCE_ENABLE": 1,
+            "AVOID_ENABLE": 0,
+            "FENCE_TYPE": 1,        # alt max
+            "FENCE_ALT_MAX": 20,
+            "FENCE_ACTION": 1,      # RTL or Land
+            "FENCE_OPTIONS": 1,     # Plane only, must not block Copter mode changes
+        })
+        self.takeoff(10, mode="LOITER")
+        self.progress("Climbing through the altitude fence")
+        self.set_rc(3, 1800)
+        self.wait_mode("RTL", timeout=60)
+        self.set_rc(3, 1500)
+        self.context_collect('STATUSTEXT')
+        self.progress("Failing the GPS to trigger the EKF failsafe")
+        self.set_parameter('SIM_GPS1_ENABLE', 0)
+        try:
+            self.wait_mode("LAND", timeout=30)
+        except AutoTestTimeoutException:
+            if self.statustext_in_collections("Mode change to Land failed: in fence recovery"):
+                raise NotAchievedException("EKF failsafe LAND refused by the fence mode-change lock")
+            raise
+        self.wait_disarmed(timeout=120)
+        self.set_parameter('SIM_GPS1_ENABLE', 1)
+        self.reboot_sitl()  # reset the EKF after flying without GPS
+
     # MaxAltFence - fly up until you hit the fence ceiling
     def MaxAltFence(self):
         '''Test Max Alt Fences'''
@@ -14742,6 +14770,7 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
         ret = ([
              self.HorizontalFence,
              self.HorizontalAvoidFence,
+             self.FenceBreachEKFFailsafeLand,
              self.MaxAltFence,
              self.MaxAltFenceAvoid,
              self.MinAltFence,
