@@ -20108,7 +20108,6 @@ return update, 1000
             "SMART_RTL_EnterLeave": "Causes a panic",
             "SMART_RTL_Repeat": "Currently fails due to issue with loop detection",
             "RTLStoppingDistanceSpeed": "Currently fails due to vehicle going off-course",
-            "AcroToStabilizeAttitudeTargetRunaway": "Fails until https://github.com/ArduPilot/ardupilot/issues/35406 is fixed",
         }
 
 
