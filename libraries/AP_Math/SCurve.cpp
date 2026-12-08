@@ -549,6 +549,7 @@ float SCurve::set_origin_speed_max(float speed)
 // set the maximum vehicle speed at the destination
 // if the deceleration to speed can not fit within the path the constant speed is lowered
 // and if the constant speed can not be lowered enough the path stops at the destination
+// a deceleration that has already started is not changed
 void SCurve::set_destination_speed_max(float speed)
 {
     // if path is zero length then all speeds must be zero
@@ -561,6 +562,11 @@ void SCurve::set_destination_speed_max(float speed)
 
     // avoid re-calculating if unnecessary
     if (is_equal(segment[segments_max-1].end_vel, speed)) {
+        return;
+    }
+
+    // a deceleration that has already started is not changed
+    if (time > segment[SEG_CONST].end_time) {
         return;
     }
 
