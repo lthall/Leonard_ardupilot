@@ -548,7 +548,7 @@ float SCurve::set_origin_speed_max(float speed)
 
 // set the maximum vehicle speed at the destination
 // if the deceleration to speed can not fit within the path the constant speed is lowered
-// and if the constant speed can not be lowered enough the path stops at the destination
+// and if the constant speed can not be lowered enough the path stops at the destination, or keeps its end speed if a stop does not fit
 // a deceleration that has already started is not changed
 void SCurve::set_destination_speed_max(float speed)
 {
@@ -570,47 +570,30 @@ void SCurve::set_destination_speed_max(float speed)
         return;
     }
 
-    float Vm = segment[SEG_CONST].end_vel;
-    speed = MIN(speed, Vm);
+    const float Vend_old = segment[SEG_DECEL_END].end_vel;
+    speed = MIN(speed, segment[SEG_CONST].end_vel);
 
-    // length available for the deceleration
-    float L_decel = (time <= segment[SEG_SPEED_CHANGE_END].end_time) ? seg_length - segment[SEG_SPEED_CHANGE_END].end_pos : seg_length * 0.5f;
-
-    // the deceleration is the speed change from speed to Vm in reverse
-    float Jm, tj, t2, t4, t6;
-    calculate_path(snap_max, jerk_max, speed, accel_max, Vm, L_decel, Jm, tj, t2, t4, t6);
-
-    // the deceleration must start at Vm so the speed change must reach Vm
-    float Vreach = speed_change_end_vel(speed, Jm, tj, t2, t4);
-    if (Vm - Vreach > SPEED_CHANGE_VEL_TOL * Vm) {
-        // lower the constant speed to the speed the deceleration can start from
-        if (lower_const_vel(Vreach)) {
-            Vm = segment[SEG_SPEED_CHANGE_END].end_vel;
-            L_decel = seg_length - segment[SEG_SPEED_CHANGE_END].end_pos;
-            calculate_path(snap_max, jerk_max, speed, accel_max, Vm, L_decel, Jm, tj, t2, t4, t6);
-            Vreach = speed_change_end_vel(speed, Jm, tj, t2, t4);
-        }
-        if (Vm - Vreach > SPEED_CHANGE_VEL_TOL * Vm) {
-            // the constant speed could not be lowered enough so stop at the destination
-            speed = 0.0f;
-            calculate_path(snap_max, jerk_max, speed, accel_max, Vm, L_decel, Jm, tj, t2, t4, t6);
-        }
+    // length available for the deceleration, which starts after the speed change segments and after the current position
+    float L_decel = seg_length - segment[SEG_SPEED_CHANGE_END].end_pos;
+    if (time > segment[SEG_SPEED_CHANGE_END].end_time) {
+        float Jt, At, Vt, Pt;
+        get_jerk_accel_vel_pos_at_time(time, Jt, At, Vt, Pt);
+        L_decel = seg_length - Pt;
     }
 
-    uint8_t seg = SEG_CONST;
-    add_segment_const_jerk(seg, 0.0f, 0.0f);
-
-    add_segments_jerk(seg, tj, -Jm, t6);
-    add_segment_const_jerk(seg, t4, 0.0f);
-    add_segments_jerk(seg, tj, Jm, t2);
-
-    // remove numerical errors
-    segment[SEG_DECEL_END].end_accel = 0.0f;
-    segment[SEG_DECEL_END-1].end_vel = MAX(0.0f, segment[SEG_DECEL_END-1].end_vel);
-    segment[SEG_DECEL_END].end_vel = MAX(0.0f, segment[SEG_DECEL_END].end_vel);
-
-    // add to constant velocity segment to end at the correct position
-    extend_const_vel_to(seg_length);
+    float Jm, tj, t2, t4, t6;
+    if (!calc_decel(speed, L_decel, Jm, tj, t2, t4, t6)) {
+        // lower the constant speed to the speed the deceleration can start from
+        if (lower_const_vel(speed_change_end_vel(speed, Jm, tj, t2, t4))) {
+            L_decel = seg_length - segment[SEG_SPEED_CHANGE_END].end_pos;
+        }
+        // stop at the destination if speed can still not be reached, and keep the old end speed, which always fits, if a stop does not fit either
+        if (!calc_decel(speed, L_decel, Jm, tj, t2, t4, t6) &&
+            !calc_decel(0.0f, L_decel, Jm, tj, t2, t4, t6)) {
+            calc_decel(Vend_old, L_decel, Jm, tj, t2, t4, t6);
+        }
+    }
+    add_decel_segments(Jm, tj, t2, t4, t6, seg_length);
 
     // catch calculation errors
     if (!valid()) {
