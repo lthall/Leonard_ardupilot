@@ -284,7 +284,8 @@ void SCurve::set_speed_max(float speed_xy, float speed_up, float speed_down)
     // re-calculate the s-curve path based on update speeds
 
     const float Pend = segment[SEG_DECEL_END].end_pos;
-    float Vend = MIN(vel_max, segment[SEG_DECEL_END].end_vel);
+    const float Vend_old = segment[SEG_DECEL_END].end_vel;
+    const float Vend = MIN(vel_max, Vend_old);
 
     if (is_zero(time)) {
         // path has not started so we can recompute the path
@@ -418,28 +419,19 @@ void SCurve::set_speed_max(float speed_xy, float speed_up, float speed_down)
     }
 
     // add deceleration segments
-    // earlier check should ensure that we should always have sufficient time to stop
-    uint8_t seg = SEG_CONST;
-    Vend = MIN(Vend, segment[SEG_SPEED_CHANGE_END].end_vel);
-    add_segment_const_jerk(seg, 0.0f, 0.0f);
-    if (Vend < segment[SEG_SPEED_CHANGE_END].end_vel) {
-        float Jm, tj, t2, t4, t6;
-        calculate_path(snap_max, jerk_max, Vend, accel_max, segment[SEG_CONST].end_vel, Pend - segment[SEG_CONST].end_pos, Jm, tj, t2, t4, t6);
-        add_segments_jerk(seg, tj, -Jm, t6);
-        add_segment_const_jerk(seg, t4, 0.0f);
-        add_segments_jerk(seg, tj, Jm, t2);
-    } else {
-        // No deceleration is required
-        fill_empty_segments(SEG_CONST+1, SEG_DECEL_END, SEG_CONST);
+    // the deceleration ends at Vend, or at rest if Vend can not be reached
+    // if neither fits after the speed change, the speed change is removed and the speed is held until the deceleration
+    // and if neither fits then either, the old end speed is kept, which always fits
+    float Jm, tj, t2, t4, t6;
+    if (!calc_decel(Vend, Pend - segment[SEG_SPEED_CHANGE_END].end_pos, Jm, tj, t2, t4, t6) &&
+        !calc_decel(0.0f, Pend - segment[SEG_SPEED_CHANGE_END].end_pos, Jm, tj, t2, t4, t6)) {
+        fill_empty_segments(SEG_ACCEL_END+1, SEG_SPEED_CHANGE_END, SEG_ACCEL_END);
+        if (!calc_decel(Vend, Pend - segment[SEG_SPEED_CHANGE_END].end_pos, Jm, tj, t2, t4, t6) &&
+            !calc_decel(0.0f, Pend - segment[SEG_SPEED_CHANGE_END].end_pos, Jm, tj, t2, t4, t6)) {
+            calc_decel(Vend_old, Pend - segment[SEG_SPEED_CHANGE_END].end_pos, Jm, tj, t2, t4, t6);
+        }
     }
-
-    // remove numerical errors
-    segment[SEG_DECEL_END].end_accel = 0.0f;
-    segment[SEG_DECEL_END-1].end_vel = MAX(0.0f, segment[SEG_DECEL_END-1].end_vel);
-    segment[SEG_DECEL_END].end_vel = MAX(0.0f, segment[SEG_DECEL_END].end_vel);
-
-    // add to constant velocity segment to end at the correct position
-    extend_const_vel_to(Pend);
+    add_decel_segments(Jm, tj, t2, t4, t6, Pend);
 
     // catch calculation errors
     if (!valid()) {
@@ -679,6 +671,56 @@ bool SCurve::lower_const_vel(float vel_target)
     fill_empty_segments(SEG_ACCEL_END+1, SEG_SPEED_CHANGE_END, SEG_ACCEL_END);
 
     return true;
+}
+
+// calculate the deceleration from the speed at the end of segment 14 to vel_end within length L
+// the deceleration is the speed change from vel_end to the speed at the end of segment 14 in reverse
+// returns false if the deceleration can not reach vel_end within L
+bool SCurve::calc_decel(float vel_end, float L, float &Jm_out, float &tj_out, float &t2_out, float &t4_out, float &t6_out) const
+{
+    Jm_out = 0.0f;
+    tj_out = 0.0f;
+    t2_out = 0.0f;
+    t4_out = 0.0f;
+    t6_out = 0.0f;
+
+    const float Vm = segment[SEG_SPEED_CHANGE_END].end_vel;
+    vel_end = MIN(vel_end, Vm);
+    if (vel_end >= Vm) {
+        // no deceleration is required
+        return true;
+    }
+    if (!is_positive(L)) {
+        return false;
+    }
+
+    calculate_path(snap_max, jerk_max, vel_end, accel_max, Vm, L, Jm_out, tj_out, t2_out, t4_out, t6_out);
+
+    // the deceleration must start at Vm so the speed change must reach Vm
+    return (Vm - speed_change_end_vel(vel_end, Jm_out, tj_out, t2_out, t4_out) <= SPEED_CHANGE_VEL_TOL * Vm);
+}
+
+// replace segments 15 to 22 with a constant speed segment and the deceleration from calc_decel, ending at pos_end
+void SCurve::add_decel_segments(float Jm, float tj, float t2, float t4, float t6, float pos_end)
+{
+    uint8_t seg = SEG_CONST;
+    add_segment_const_jerk(seg, 0.0f, 0.0f);
+    if (is_zero(Jm)) {
+        // No deceleration is required
+        fill_empty_segments(SEG_CONST+1, SEG_DECEL_END, SEG_CONST);
+    } else {
+        add_segments_jerk(seg, tj, -Jm, t6);
+        add_segment_const_jerk(seg, t4, 0.0f);
+        add_segments_jerk(seg, tj, Jm, t2);
+    }
+
+    // remove numerical errors
+    segment[SEG_DECEL_END].end_accel = 0.0f;
+    segment[SEG_DECEL_END-1].end_vel = MAX(0.0f, segment[SEG_DECEL_END-1].end_vel);
+    segment[SEG_DECEL_END].end_vel = MAX(0.0f, segment[SEG_DECEL_END].end_vel);
+
+    // add to constant velocity segment to end at the correct position
+    extend_const_vel_to(pos_end);
 }
 
 // move target location along path from origin to destination

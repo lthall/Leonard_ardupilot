@@ -206,6 +206,13 @@ private:
     // returns false if the speed can not be lowered
     bool lower_const_vel(float vel_target);
 
+    // calculate the deceleration from the speed at the end of segment 14 to vel_end within length L
+    // returns false if the deceleration can not reach vel_end within L
+    bool calc_decel(float vel_end, float L, float &Jm_out, float &tj_out, float &t2_out, float &t4_out, float &t6_out) const;
+
+    // replace segments 15 to 22 with a constant speed segment and the deceleration from calc_decel, ending at pos_end
+    void add_decel_segments(float Jm, float tj, float t2, float t4, float t6, float pos_end);
+
     // populate the canonical straight-segment geometry from seg_delta
     void set_straight_geometry();
 
