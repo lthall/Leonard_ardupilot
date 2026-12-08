@@ -375,6 +375,7 @@ void SCurve::set_speed_max(float speed_xy, float speed_up, float speed_down)
 
         // remove numerical errors
         segment[SEG_DECEL_END].end_accel = 0.0f;
+        segment[SEG_DECEL_END-1].end_vel = MAX(0.0f, segment[SEG_DECEL_END-1].end_vel);
         segment[SEG_DECEL_END].end_vel = MAX(0.0f, segment[SEG_DECEL_END].end_vel);
 
         // add to constant velocity segment to end at the correct position
@@ -434,6 +435,7 @@ void SCurve::set_speed_max(float speed_xy, float speed_up, float speed_down)
 
     // remove numerical errors
     segment[SEG_DECEL_END].end_accel = 0.0f;
+    segment[SEG_DECEL_END-1].end_vel = MAX(0.0f, segment[SEG_DECEL_END-1].end_vel);
     segment[SEG_DECEL_END].end_vel = MAX(0.0f, segment[SEG_DECEL_END].end_vel);
 
     // add to constant velocity segment to end at the correct position
@@ -532,6 +534,7 @@ float SCurve::set_origin_speed_max(float speed)
 
     // remove numerical errors
     segment[SEG_DECEL_END].end_accel = 0.0f;
+    segment[SEG_DECEL_END-1].end_vel = MAX(0.0f, segment[SEG_DECEL_END-1].end_vel);
     segment[SEG_DECEL_END].end_vel = MAX(0.0f, segment[SEG_DECEL_END].end_vel);
 
     // add to constant velocity segment to end at the correct position
@@ -605,6 +608,7 @@ void SCurve::set_destination_speed_max(float speed)
 
     // remove numerical errors
     segment[SEG_DECEL_END].end_accel = 0.0f;
+    segment[SEG_DECEL_END-1].end_vel = MAX(0.0f, segment[SEG_DECEL_END-1].end_vel);
     segment[SEG_DECEL_END].end_vel = MAX(0.0f, segment[SEG_DECEL_END].end_vel);
 
     // add to constant velocity segment to end at the correct position
@@ -1045,6 +1049,7 @@ void SCurve::add_segments(float L)
 
     // remove numerical errors
     segment[SEG_DECEL_END].end_accel = 0.0f;
+    segment[SEG_DECEL_END-1].end_vel = MAX(0.0f, segment[SEG_DECEL_END-1].end_vel);
     segment[SEG_DECEL_END].end_vel = 0.0f;
 }
 
