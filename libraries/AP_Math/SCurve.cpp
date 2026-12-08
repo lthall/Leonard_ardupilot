@@ -36,6 +36,17 @@ extern const AP_HAL::HAL &hal;
 #define SEG_DECEL_START         15
 #define SEG_DECEL_END           22
 
+// a speed change that falls short of its target speed by less than this fraction is treated as rounding error
+#define SPEED_CHANGE_VEL_TOL    1.0e-4f
+
+// return the speed at the end of the speed change from V0 using the segment times from calculate_path
+// calculate_path always returns t6 equal to t2 so the speed change is the peak acceleration Jm * (tj + t2)
+// multiplied by 2 * tj + t2 + t4
+static float speed_change_end_vel(float V0, float Jm, float tj, float t2, float t4)
+{
+    return V0 + Jm * (tj + t2) * (2.0f * tj + t2 + t4);
+}
+
 // constructor
 SCurve::SCurve()
 {
@@ -541,6 +552,8 @@ float SCurve::set_origin_speed_max(float speed)
 }
 
 // set the maximum vehicle speed at the destination
+// if the deceleration to speed can not fit within the path the constant speed is lowered
+// and if the constant speed can not be lowered enough the path stops at the destination
 void SCurve::set_destination_speed_max(float speed)
 {
     // if path is zero length then all speeds must be zero
@@ -556,11 +569,32 @@ void SCurve::set_destination_speed_max(float speed)
         return;
     }
 
-    const float Vm = segment[SEG_CONST].end_vel;
+    float Vm = segment[SEG_CONST].end_vel;
     speed = MIN(speed, Vm);
 
+    // length available for the deceleration
+    float L_decel = (time <= segment[SEG_SPEED_CHANGE_END].end_time) ? seg_length - segment[SEG_SPEED_CHANGE_END].end_pos : seg_length * 0.5f;
+
+    // the deceleration is the speed change from speed to Vm in reverse
     float Jm, tj, t2, t4, t6;
-    calculate_path(snap_max, jerk_max, speed, accel_max, Vm, seg_length * 0.5f, Jm, tj, t2, t4, t6);
+    calculate_path(snap_max, jerk_max, speed, accel_max, Vm, L_decel, Jm, tj, t2, t4, t6);
+
+    // the deceleration must start at Vm so the speed change must reach Vm
+    float Vreach = speed_change_end_vel(speed, Jm, tj, t2, t4);
+    if (Vm - Vreach > SPEED_CHANGE_VEL_TOL * Vm) {
+        // lower the constant speed to the speed the deceleration can start from
+        if (lower_const_vel(Vreach)) {
+            Vm = segment[SEG_SPEED_CHANGE_END].end_vel;
+            L_decel = seg_length - segment[SEG_SPEED_CHANGE_END].end_pos;
+            calculate_path(snap_max, jerk_max, speed, accel_max, Vm, L_decel, Jm, tj, t2, t4, t6);
+            Vreach = speed_change_end_vel(speed, Jm, tj, t2, t4);
+        }
+        if (Vm - Vreach > SPEED_CHANGE_VEL_TOL * Vm) {
+            // the constant speed could not be lowered enough so stop at the destination
+            speed = 0.0f;
+            calculate_path(snap_max, jerk_max, speed, accel_max, Vm, L_decel, Jm, tj, t2, t4, t6);
+        }
+    }
 
     uint8_t seg = SEG_CONST;
     add_segment_const_jerk(seg, 0.0f, 0.0f);
@@ -585,6 +619,62 @@ void SCurve::set_destination_speed_max(float speed)
         INTERNAL_ERROR(AP_InternalError::error_t::invalid_arg_or_result);
         init();
     }
+}
+
+// lower the speed at the end of the speed change segments as close to vel_target as possible
+// without changing the part of the path already completed
+// returns false if the speed can not be lowered
+bool SCurve::lower_const_vel(float vel_target)
+{
+    const float Vstart = segment[SEG_INIT].end_vel;
+
+    // find the lowest speed the acceleration segments can still end at
+    float Vmin;
+    if (time <= segment[SEG_INIT].end_time) {
+        // path has not started so the acceleration segments can be removed
+        Vmin = Vstart;
+    } else if ((segment[SEG_INIT+1].seg_type != SegmentType::POSITIVE_JERK) || !is_equal(segment[SEG_INIT+1].jerk_ref, jerk_max)) {
+        // the acceleration does not use the maximum jerk so it can not be shortened without changing the part already completed
+        return false;
+    } else if (time <= segment[SEG_INIT+2].end_time) {
+        // path is increasing the acceleration so the peak acceleration can be no lower than Ap
+        const float tj = segment[SEG_INIT+1].end_time - segment[SEG_INIT].end_time;
+        const float Ap = jerk_max * (tj + MAX(0.0f, time - segment[SEG_INIT+1].end_time));
+        Vmin = Vstart + Ap * (tj + Ap / jerk_max);
+    } else if ((time <= segment[SEG_ACCEL_MAX].end_time) && is_positive(segment[SEG_ACCEL_MAX].end_time - segment[SEG_ACCEL_MAX-1].end_time)) {
+        // path has not finished the constant acceleration segment so it can be shortened
+        Vmin = segment[SEG_ACCEL_END].end_vel - segment[SEG_ACCEL_MAX].end_accel * (segment[SEG_ACCEL_MAX].end_time - MAX(time, segment[SEG_ACCEL_MAX-1].end_time));
+    } else {
+        return false;
+    }
+
+    const float Vnew = MAX(vel_target, Vmin);
+    if (Vnew >= segment[SEG_SPEED_CHANGE_END].end_vel) {
+        return false;
+    }
+
+    if (Vnew <= Vstart) {
+        // remove the acceleration and speed change segments
+        fill_empty_segments(SEG_INIT+1, SEG_SPEED_CHANGE_END, SEG_INIT);
+        return true;
+    }
+
+    // rebuild the acceleration segments to end at the lower speed
+    float Jm, tj, t2, t4, t6;
+    calculate_path(snap_max, jerk_max, Vstart, accel_max, Vnew, seg_length * 0.5f, Jm, tj, t2, t4, t6);
+
+    uint8_t seg = SEG_INIT+1;
+    add_segments_jerk(seg, tj, Jm, t2);
+    add_segment_const_jerk(seg, t4, 0.0f);
+    add_segments_jerk(seg, tj, -Jm, t6);
+
+    // remove numerical errors
+    segment[SEG_ACCEL_END].end_accel = 0.0f;
+
+    // add empty speed change segments
+    fill_empty_segments(SEG_ACCEL_END+1, SEG_SPEED_CHANGE_END, SEG_ACCEL_END);
+
+    return true;
 }
 
 // move target location along path from origin to destination

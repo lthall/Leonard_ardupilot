@@ -201,6 +201,11 @@ private:
     // fill segment[first..last] with zero-delta constant-jerk segments anchored to segment[src]
     void fill_empty_segments(uint8_t first, uint8_t last, uint8_t src);
 
+    // lower the speed at the end of the speed change segments as close to vel_target as possible
+    // without changing the part of the path already completed
+    // returns false if the speed can not be lowered
+    bool lower_const_vel(float vel_target);
+
     // populate the canonical straight-segment geometry from seg_delta
     void set_straight_geometry();
 
